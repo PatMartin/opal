@@ -22,6 +22,15 @@ def main() -> int:
             break
     host_vars = ("TOY_HOST", "OPAL_LOOK_HOST", "OPAL_LISTENER_HOST", "OPAL_SAY_HOST", "OPAL_THINK_HOST")
     host = next((os.environ[v] for v in host_vars if os.environ.get(v)), "127.0.0.1")
+    if os.environ.get("TOY_IGNORE_SIGTERM") and os.name != "nt":
+        import signal
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if os.environ.get("TOY_SPAWN_CHILD"):
+        import subprocess
+
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+        print(f"toy-service spawned child pid={child.pid}", flush=True)
     print(f"toy-service starting host={host} port={port} pid={os.getpid()}", flush=True)
     if port is None:
         while True:

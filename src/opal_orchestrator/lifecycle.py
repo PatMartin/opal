@@ -1,28 +1,41 @@
-"""Service lifecycle: start, and (later) stop/restart shared helpers."""
+"""Service lifecycle: start, stop, and restart of managed services."""
 
 from __future__ import annotations
 
 import contextlib
+import os
+import signal
 import socket
+import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from opal_orchestrator.config import ServiceConfig
 from opal_orchestrator.paths import logs_dir, state_dir
-from opal_orchestrator.process import Probe, process_create_time, spawn_detached
+from opal_orchestrator.process import Probe, probe_process, process_create_time, spawn_detached
 from opal_orchestrator.runtime import refresh
-from opal_orchestrator.state import load_state, new_record, save_state
+from opal_orchestrator.state import RuntimeRecord, State, load_state, new_record, save_state
 
 # Bounded window during which an immediate crash is still attributed to
 # the launch itself. Longer-term health is probed separately (readiness).
 STARTUP_GRACE_SECONDS = 2.0
 
+# Shutdown escalation: POSIX first SIGTERMs the whole process group, then
+# escalates to SIGKILL after this grace period. Windows has no graceful
+# channel for detached console processes, so taskkill /T /F is immediate.
+STOP_GRACE_SECONDS = 10.0
+KILL_GRACE_SECONDS = 5.0
+
 
 @dataclass
-class StartResult:
+class OpResult:
     ok: bool
     message: str
+
+
+StartResult = OpResult
 
 
 def port_in_use(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -131,3 +144,89 @@ def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_overr
 
     override_note = " (saved port unchanged)" if port_override is not None and port_override != svc.port else ""
     return StartResult(True, f"{name}: started pid {proc.pid} on {svc.host}:{port}{override_note}; log: {log_path}")
+
+
+def _wait_until_stopped(rec: RuntimeRecord, timeout: float) -> bool:
+    """True once the *recorded* process is gone. Identity (not bare pid
+    existence) is checked so a reused pid is never counted as ours."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if probe_process(rec.pid, rec.create_time) != Probe.RUNNING:
+            return True
+        time.sleep(0.1)
+    return probe_process(rec.pid, rec.create_time) != Probe.RUNNING
+
+
+def _signal_graceful(rec: RuntimeRecord) -> None:
+    if sys.platform == "win32":
+        # No graceful console-signal path exists for DETACHED_PROCESS;
+        # taskkill /T /F terminates the whole process tree immediately.
+        subprocess.run(["taskkill", "/PID", str(rec.pid), "/T", "/F"], capture_output=True)
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(rec.pid, signal.SIGTERM)  # group: start_new_session made pid the leader
+
+
+def _signal_kill(rec: RuntimeRecord) -> None:
+    if sys.platform == "win32":
+        return  # taskkill was already forced
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(rec.pid, signal.SIGKILL)
+
+
+def _stop_record(name: str, state: State, rec: RuntimeRecord) -> OpResult:
+    """Signal and reap one verified process. Caller holds the lock."""
+    if probe_process(rec.pid, rec.create_time) != Probe.RUNNING:
+        state.records.pop(name, None)
+        with contextlib.suppress(RuntimeError):
+            save_state(state)
+        return OpResult(True, f"{name}: already stopped")
+    _signal_graceful(rec)
+    if not _wait_until_stopped(rec, STOP_GRACE_SECONDS):
+        _signal_kill(rec)
+        if not _wait_until_stopped(rec, KILL_GRACE_SECONDS):
+            return OpResult(
+                False,
+                f"{name}: process {rec.pid} did not exit after termination was escalated; "
+                "leaving the state record in place — investigate manually",
+            )
+    state.records.pop(name, None)
+    save_state(state)
+    return OpResult(True, f"{name}: stopped (was pid {rec.pid})")
+
+
+def stop_service(name: str) -> OpResult:
+    """Stop one service. Caller holds the lock."""
+    state = load_state(state_dir())
+    probes = refresh(state)
+    probe, rec = probes.get(name, (None, None))
+    if probe is None or probe in (Probe.NOT_RUNNING, Probe.MISMATCH):
+        return OpResult(True, f"{name}: not running")
+    if probe == Probe.UNKNOWN:
+        return OpResult(
+            False,
+            f"{name}: recorded pid {rec.pid} cannot be verified — refusing to signal it; "
+            "identify the process manually and remove the stale record if it is not ours",
+        )
+    return _stop_record(name, state, rec)
+
+
+def restart_service(name: str, svc: ServiceConfig, *, config_dir: Path) -> OpResult:
+    """Restart one service using its saved configuration. Caller holds the lock."""
+    state = load_state(state_dir())
+    probes = refresh(state)
+    probe, rec = probes.get(name, (None, None))
+    was_running = probe == Probe.RUNNING
+    if probe == Probe.UNKNOWN:
+        return OpResult(
+            False,
+            f"{name}: recorded pid {rec.pid} cannot be verified — refusing to signal it; "
+            "not starting a replacement either",
+        )
+    if was_running:
+        stop_result = _stop_record(name, state, rec)
+        if not stop_result.ok:
+            return OpResult(False, f"{name}: stop failed ({stop_result.message}); not starting a replacement")
+    start = start_service(name, svc, config_dir=config_dir)
+    prefix = "" if was_running else f"{name}: was not running; "
+    return OpResult(start.ok, prefix + start.message)

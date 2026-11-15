@@ -8,7 +8,7 @@ from pathlib import Path
 import typer
 
 from opal_orchestrator.config import Config, ConfigError, ServiceConfig, load_config, update_port
-from opal_orchestrator.lifecycle import start_service
+from opal_orchestrator.lifecycle import restart_service, start_service, stop_service
 from opal_orchestrator.locks import LockTimeout, file_lock
 from opal_orchestrator.paths import config_path, lock_path, state_dir
 from opal_orchestrator.process import Probe
@@ -167,13 +167,31 @@ def stop(
 ) -> None:
     """Stop one running service, or all services with --all."""
     _select_target(service, all_services)
-    _unimplemented("stop")
+    if all_services:
+        _unimplemented("stop --all")
+    try:
+        with file_lock(lock_path()):
+            result = stop_service(service.value)
+    except LockTimeout as exc:
+        _fail(str(exc))
+    if not result.ok:
+        _fail(result.message)
+    typer.echo(result.message)
 
 
 @service_app.command("restart")
 def restart(service: ServiceName) -> None:
     """Restart one service using its saved configuration."""
-    _unimplemented("restart")
+    try:
+        with file_lock(lock_path()):
+            config = load_config(config_path())
+            svc = _require_configured(config, service.value)
+            result = restart_service(service.value, svc, config_dir=config.path.resolve().parent)
+    except (ConfigError, LockTimeout) as exc:
+        _fail(str(exc))
+    if not result.ok:
+        _fail(result.message)
+    typer.echo(result.message)
 
 
 def _status_label(probe: Probe | None) -> str:
