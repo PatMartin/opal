@@ -53,7 +53,6 @@ def test_each_command_help_works(argv):
 @pytest.mark.parametrize(
     "argv",
     [
-        ["service", "start", "look"],
         ["service", "start", "--all"],
         ["service", "stop", "look"],
         ["service", "stop", "--all"],

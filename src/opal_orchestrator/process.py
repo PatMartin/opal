@@ -14,6 +14,7 @@ callers must never signal a process whose state is UNKNOWN or MISMATCH.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from enum import StrEnum
 
@@ -98,3 +99,25 @@ def probe_process(pid: int, create_time: int | None) -> Probe:
     if now is None or create_time is None:
         return Probe.UNKNOWN
     return Probe.RUNNING if now == create_time else Probe.MISMATCH
+
+
+def spawn_detached(argv: list[str], *, env: dict[str, str], cwd: str | None, stdout_handle) -> subprocess.Popen:
+    """Spawn a service process that survives the CLI's exit.
+
+    POSIX: start_new_session detaches from our session/process group.
+    Windows: DETACHED_PROCESS (no console) + CREATE_NEW_PROCESS_GROUP.
+    stdin is /dev/null; stdout+stderr go to an already-open log file —
+    never a pipe, so nothing can block once we exit.
+    """
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": stdout_handle,
+        "stderr": subprocess.STDOUT,
+        "env": env,
+        "cwd": cwd,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    return subprocess.Popen(argv, **kwargs)
