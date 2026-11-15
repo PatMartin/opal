@@ -1,6 +1,6 @@
 # OPAL
 
-![OPAL](opal.png)
+![OPAL](images/opal.png)
 
 **Build local-first AI tools that can hear, speak, see, reason, and act.** Start with one service. Add another when you need it. A Raspberry Pi can handle voice commands while a separate computer runs the language model.
 
