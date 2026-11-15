@@ -187,3 +187,15 @@ The five reference contracts and the shared kernel currently use **v1.6.0**. The
 - [Reference OpenAPI contracts](https://github.com/PatMartin/opal-api/tree/main/openapi)
 - [OPAL API cookbooks](https://github.com/PatMartin/opal-api/tree/main/docs)
 - [Voice testing cookbook](docs/VOICE_TESTING_COOKBOOK.md) for additional workflow ideas. Use each service's current CLI help to check the cookbook syntax.
+
+## Service orchestrator (`opal` CLI — in development)
+
+This repository also provides `opal`, a lightweight local orchestrator that runs the OPAL services as independent background processes. Install it into its own virtual environment (each service checkout ships its own `opal` entry point, so keep them separate) and run it from a directory containing an `opal.yaml`:
+
+```console
+uv venv
+uv pip install -e ".[dev]"
+opal service --help
+```
+
+The agreed command surface is `opal service list|show|update|start|stop|restart|status|logs`. Commands are being implemented incrementally; unimplemented operations currently fail explicitly with a nonzero exit code. Configuration lives in `./opal.yaml` (override with `OPAL_CONFIG`) and runtime state in `./.opal/` (override with `OPAL_STATE_DIR`).

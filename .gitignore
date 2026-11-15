@@ -1,0 +1,12 @@
+__pycache__/
+*.py[co]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# opal orchestrator local config and runtime state
+opal.yaml
+.opal/
