@@ -28,7 +28,8 @@ class ServiceSpec(NamedTuple):
 
 
 SERVICES: dict[str, ServiceSpec] = {
-    "look": ServiceSpec("opal_look", "OPAL_LOOK_", 8002),
+    # look ships main.py (no __main__.py): launch as `-m opal_look.main`
+    "look": ServiceSpec("opal_look.main", "OPAL_LOOK_", 8002),
     "listen": ServiceSpec("opal_listener", "OPAL_LISTENER_", 8000),
     "say": ServiceSpec("opal_say", "OPAL_SAY_", 8001),
     "think": ServiceSpec("opal_think", "OPAL_THINK_", 8080),

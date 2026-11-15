@@ -188,9 +188,13 @@ The five reference contracts and the shared kernel currently use **v1.6.0**. The
 - [OPAL API cookbooks](https://github.com/PatMartin/opal-api/tree/main/docs)
 - [Voice testing cookbook](docs/VOICE_TESTING_COOKBOOK.md) for additional workflow ideas. Use each service's current CLI help to check the cookbook syntax.
 
-## Service orchestrator (`opal` CLI — in development)
+## Service orchestrator (`opal` CLI)
 
-This repository also provides `opal`, a lightweight local orchestrator that runs the OPAL services as independent background processes. Install it into its own virtual environment (each service checkout ships its own `opal` entry point, so keep them separate) and run it from a directory containing an `opal.yaml`:
+This repository also provides `opal`, a lightweight local orchestrator that runs the OPAL services as independent background processes. Supported on Linux and Windows.
+
+### Install
+
+Install it into its own virtual environment — every service checkout ships its *own* `opal` entry point, so keep them separate:
 
 ```console
 uv venv
@@ -198,4 +202,59 @@ uv pip install -e ".[dev]"
 opal service --help
 ```
 
-The agreed command surface is `opal service list|show|update|start|stop|restart|status|logs`. Commands are being implemented incrementally; unimplemented operations currently fail explicitly with a nonzero exit code. Configuration lives in `./opal.yaml` (override with `OPAL_CONFIG`) and runtime state in `./.opal/` (override with `OPAL_STATE_DIR`).
+Then work from a directory containing an `opal.yaml` (see `opal.yaml.example`).
+
+### Configuration
+
+Precedence: `$OPAL_CONFIG` if set, otherwise `./opal.yaml` in the current directory. Runtime state and logs live under `.opal/` next to the config file (`$OPAL_STATE_DIR` overrides). `opal.yaml` is gitignored — it contains machine-local paths.
+
+```yaml
+services:
+  look:
+    command: ["C:/gh/opal/opal-look/.venv/Scripts/python.exe", "-m", "opal_look.main"]
+    cwd: "C:/gh/opal/opal-look"          # optional; defaults to the config dir
+    host: "127.0.0.1"                     # optional
+    port: 8002                            # optional; defaults: look 8002, listen 8000, say 8001, think 8080
+    ready_path: "/api/v1/health/ready"    # optional; else a TCP-accept probe is used
+    env: {SOME_VAR: "value"}              # optional extra env vars
+```
+
+- `command` is always an argv array (never a shell string). First element is the executable — point it at the service virtualenv's Python to keep environments separate. Verified launches: `-m opal_look.main`, `-m opal_listener`, `-m opal_say`, `-m opal_think`.
+- Host/port injection mechanism (the only one): the orchestrator sets each service's own env vars in the child — `OPAL_LOOK_HOST/PORT`, `OPAL_LISTENER_HOST/PORT`, `OPAL_SAY_HOST/PORT`, `OPAL_THINK_HOST/PORT`. Do not put `--host/--port` flags in `command`.
+- Saved vs active ports: `update --port` rewrites `opal.yaml` and applies on the *next* start/restart; `start --port` overrides for that launch only and never edits the file. `list`/`status`/`show` display both columns.
+- Writes are atomic (temp file + replace) under a lock (`<state>/opal.lock`), so concurrent `opal` invocations cannot corrupt config/state or double-launch.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `opal service list` | Saved settings + runtime state for all four services |
+| `opal service show SVC` | Full config, runtime record, readiness detail |
+| `opal service update SVC --port P` | Change the saved port (next start/restart) |
+| `opal service start SVC [--port P]` | Background-start one service (bounded startup + readiness wait) |
+| `opal service start --all` | Start every configured service |
+| `opal service stop SVC` / `stop --all` | Verified, escalating shutdown |
+| `opal service restart SVC` | Stop + start using the saved configuration |
+| `opal service status [SVC]` | Process state + readiness (saved vs active) |
+| `opal service logs SVC [--follow]` | Last 200 lines; `--follow` streams until Ctrl+C |
+
+`SERVICE` is one of `look`, `listen`, `say`, `think`. `start`/`stop` require exactly one of `SERVICE` or `--all`. Exit codes: `0` success, `1` any failed/unavailable operation, `2` usage errors. Bulk operations always attempt every service, print a result per service, and exit nonzero if any failed (partial success is explicit).
+
+### Process model
+
+- Services are spawned detached (`start_new_session` on POSIX; `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows) and survive CLI exit. stdout/stderr append to `.opal/logs/<name>.log` — no pipes that could block.
+- Ownership is verified by pid **plus** process creation time (`/proc` starttime / `GetProcessTimes`), never pid alone — OSes reuse pids. Records that fail verification are `unknown` and are never signaled; pid reuse is reported and the record is dropped.
+- `status` distinguishes *running* from *ready*: `ready` means the configured HTTP `ready_path` returned 200, or — with no `ready_path` — that the port accepts TCP (labeled `tcp accept`, not application readiness). A live pid alone never counts as ready; unverifiable results report `unknown`.
+- Stop escalation: POSIX sends `SIGTERM` to the service's process group, waits up to 10s, then `SIGKILL`s. Windows has no graceful console-signal path for detached processes, so `taskkill /T /F` terminates the tree immediately. Both cover child processes. `restart` never starts a replacement after a failed stop.
+
+### Troubleshooting
+
+- `config file not found` — run from the directory containing `opal.yaml`, or set `OPAL_CONFIG`.
+- `... is already in use` — the advisory port check found a listener; pick another port (`update`/`--port`). The check is advisory: a real bind error still appears in the service log.
+- `cannot be verified` — a recorded pid can't be identified; the orchestrator refuses to signal it. Inspect `opal service status`; if the process isn't yours, remove the record from `.opal/state.json`.
+- `readiness unknown` — the process runs but didn't verify within the bounded wait; check `opal service logs SVC` and `status` again shortly.
+- Corrupt `state.json` is quarantined to `state.json.corrupt` automatically.
+
+### MVP limitations
+
+Local host only; no crash recovery, boot-time startup, dependency ordering, or supervisor daemon; no remote/REST interface. The Python `PYTHONUNBUFFERED=1` env var is set for children unless already defined. Developed and tested on Windows; the Linux paths (process groups, `/proc` identity, `fcntl` locking) are implemented but were not exercised in this environment.

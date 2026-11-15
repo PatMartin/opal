@@ -15,7 +15,7 @@ import socket
 import urllib.error
 import urllib.request
 
-READINESS_TIMEOUT_SECONDS = 10.0
+READINESS_TIMEOUT_SECONDS = 15.0
 
 
 def tcp_ready(host: str, port: int, timeout: float = 0.5) -> bool:

@@ -26,9 +26,11 @@
 
 services:
   look:
-    # Linux:   command: ["/path/to/opal-look/.venv/bin/python", "-m", "opal_look"]
-    # Windows: command: ["C:/gh/opal/opal-look/.venv/Scripts/python.exe", "-m", "opal_look"]
-    command: ["C:/gh/opal/opal-look/.venv/Scripts/python.exe", "-m", "opal_look"]
+    # Linux:   command: ["/path/to/opal-look/.venv/bin/python", "-m", "opal_look.main"]
+    # Windows: command: ["C:/gh/opal/opal-look/.venv/Scripts/python.exe", "-m", "opal_look.main"]
+    # (opal_look ships main.py, not __main__.py — the module is opal_look.main;
+    #  the venv's `opal serve` / `opal-look` console scripts also work)
+    command: ["C:/gh/opal/opal-look/.venv/Scripts/python.exe", "-m", "opal_look.main"]
     cwd: "C:/gh/opal/opal-look"
     host: "127.0.0.1"
     port: 8002
