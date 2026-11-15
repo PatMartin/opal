@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from enum import StrEnum
 from pathlib import Path
 
@@ -10,7 +11,9 @@ import typer
 from opal_orchestrator.config import Config, ConfigError, ServiceConfig, load_config, update_port
 from opal_orchestrator.lifecycle import restart_service, start_service, stop_service
 from opal_orchestrator.locks import LockTimeout, file_lock
-from opal_orchestrator.paths import config_path, lock_path, state_dir
+from opal_orchestrator.logs import follow as follow_log
+from opal_orchestrator.logs import log_path_for, tail_lines
+from opal_orchestrator.paths import config_path, lock_path, logs_dir, state_dir
 from opal_orchestrator.process import Probe
 from opal_orchestrator.runtime import refresh
 from opal_orchestrator.services import SERVICES
@@ -270,5 +273,16 @@ def logs(
     service: ServiceName,
     follow: bool = typer.Option(False, "--follow", help="Keep printing new log lines until interrupted."),
 ) -> None:
-    """Print recent log output for a service; --follow streams new lines."""
-    _unimplemented("logs")
+    """Print the last 200 log lines for a service; --follow streams new lines."""
+    state = load_state(state_dir())
+    rec = state.records.get(service.value)
+    path = log_path_for(service.value, rec.log_file if rec else None, logs_dir())
+    if not path.is_file():
+        _fail(f"no log file for '{service.value}' at {path} — has it been started?")
+    for line in tail_lines(path):
+        typer.echo(line.decode("utf-8", "replace"))
+    if follow:
+        typer.echo(f"-- following {path} (Ctrl+C to stop; the service keeps running) --", err=True)
+        # only the viewer stops on Ctrl+C; the managed service is untouched
+        with contextlib.suppress(KeyboardInterrupt):
+            follow_log(path, lambda chunk: typer.echo(chunk.decode("utf-8", "replace"), nl=False))

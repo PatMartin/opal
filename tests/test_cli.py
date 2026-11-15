@@ -55,8 +55,6 @@ def test_each_command_help_works(argv):
     [
         ["service", "start", "--all"],
         ["service", "stop", "--all"],
-        ["service", "logs", "look"],
-        ["service", "logs", "look", "--follow"],
     ],
 )
 def test_unimplemented_commands_fail_explicitly(argv):
