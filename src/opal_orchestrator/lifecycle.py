@@ -16,7 +16,8 @@ from opal_orchestrator.config import ServiceConfig
 from opal_orchestrator.paths import logs_dir, state_dir
 from opal_orchestrator.process import Probe, probe_process, process_create_time, spawn_detached
 from opal_orchestrator.readiness import READINESS_TIMEOUT_SECONDS, check_readiness
-from opal_orchestrator.runtime import refresh
+from opal_orchestrator.runtime import adopt_server_pid, probe_target, refresh, server_pid_file
+from opal_orchestrator.services import SERVICES
 from opal_orchestrator.state import RuntimeRecord, State, load_state, new_record, save_state
 
 # Bounded window during which an immediate crash is still attributed to
@@ -68,6 +69,15 @@ def _tail(path: Path, lines: int = 10) -> str:
     return "\n".join(line.decode("utf-8", "replace") for line in tail)
 
 
+def _read_server_pid(pid_file: Path) -> tuple[int | None, int | None]:
+    """Read the service-reported server pid and capture its identity token."""
+    try:
+        pid = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        return None, None
+    return pid, process_create_time(pid)
+
+
 def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_override: int | None = None) -> StartResult:
     """Start one configured service in the background. Caller holds the lock."""
     state = load_state(state_dir())
@@ -102,6 +112,13 @@ def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_overr
     env = svc.launch_env(port)
     env.setdefault("PYTHONUNBUFFERED", "1")
 
+    # Ask the service to record its *real* server pid (venv python.exe on
+    # Windows is a shim — the Popen pid and the serving pid differ).
+    pid_file = server_pid_file(name, svc.cwd or str(config_dir))
+    if SERVICES[name].pid_env:
+        env[SERVICES[name].pid_env] = str(pid_file)
+    pid_file.unlink(missing_ok=True)  # drop any stale pidfile first
+
     try:
         with open(log_path, "ab") as log_handle:
             proc = spawn_detached(svc.command, env=env, cwd=svc.cwd or str(config_dir), stdout_handle=log_handle)
@@ -109,9 +126,13 @@ def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_overr
         return StartResult(False, f"{name}: failed to launch {svc.command[0]!r}: {exc}")
 
     create_time = None
+    server_pid = server_create_time = None
     for _ in range(20):
-        create_time = process_create_time(proc.pid)
-        if create_time is not None or proc.poll() is not None:
+        if create_time is None:
+            create_time = process_create_time(proc.pid)
+        if server_pid is None:
+            server_pid, server_create_time = _read_server_pid(pid_file)
+        if (create_time is not None and server_pid is not None) or proc.poll() is not None:
             break
         time.sleep(0.05)
 
@@ -123,6 +144,8 @@ def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_overr
         command=svc.command,
         cwd=svc.cwd or str(config_dir),
         log_file=str(log_path),
+        server_pid=server_pid,
+        server_create_time=server_create_time,
     )
     try:
         save_state(state)
@@ -147,11 +170,17 @@ def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_overr
         time.sleep(0.1)
 
     # Bounded readiness wait: keep probing until the service verifies or
-    # the timeout expires — we report exactly what was checked.
+    # the timeout expires — we report exactly what was checked. The real
+    # server pid is adopted as soon as its pidfile appears (services
+    # write it when the app starts serving, which can lag the spawn).
+    record = state.records[name]
     deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             return _died_during_startup()
+        if adopt_server_pid(name, record):
+            with contextlib.suppress(RuntimeError):
+                save_state(state)
         ready, method = check_readiness(svc.host, port, svc.ready_path)
         if ready:
             override_note = (
@@ -159,7 +188,7 @@ def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_overr
             )
             return OpResult(
                 True,
-                f"{name}: started pid {proc.pid} on {svc.host}:{port}{override_note}; "
+                f"{name}: started pid {probe_target(record)[0]} on {svc.host}:{port}{override_note}; "
                 f"ready ({method}); log: {log_path}",
             )
         time.sleep(0.2)
@@ -167,27 +196,33 @@ def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_overr
     override_note = " (saved port unchanged)" if port_override is not None and port_override != svc.port else ""
     return OpResult(
         True,
-        f"{name}: started pid {proc.pid} on {svc.host}:{port}{override_note}; "
+        f"{name}: started pid {probe_target(record)[0]} on {svc.host}:{port}{override_note}; "
         f"readiness unknown (nothing verified within {READINESS_TIMEOUT_SECONDS:.0f}s); log: {log_path}",
     )
 
 
 def _wait_until_stopped(rec: RuntimeRecord, timeout: float) -> bool:
-    """True once the *recorded* process is gone. Identity (not bare pid
+    """True once the *serving* process is gone. Identity (not bare pid
     existence) is checked so a reused pid is never counted as ours."""
+    pid, create_time = probe_target(rec)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if probe_process(rec.pid, rec.create_time) != Probe.RUNNING:
+        if probe_process(pid, create_time) != Probe.RUNNING:
             return True
         time.sleep(0.1)
-    return probe_process(rec.pid, rec.create_time) != Probe.RUNNING
+    return probe_process(pid, create_time) != Probe.RUNNING
 
 
 def _signal_graceful(rec: RuntimeRecord) -> None:
     if sys.platform == "win32":
         # No graceful console-signal path exists for DETACHED_PROCESS;
-        # taskkill /T /F terminates the whole process tree immediately.
-        subprocess.run(["taskkill", "/PID", str(rec.pid), "/T", "/F"], capture_output=True)
+        # taskkill /T /F terminates the tree rooted at the real server pid.
+        # The launcher shim is the server's parent, not child, so it needs
+        # its own verified kill.
+        target, _ = probe_target(rec)
+        subprocess.run(["taskkill", "/PID", str(target), "/T", "/F"], capture_output=True)
+        if rec.pid != target and probe_process(rec.pid, rec.create_time) == Probe.RUNNING:
+            subprocess.run(["taskkill", "/PID", str(rec.pid), "/T", "/F"], capture_output=True)
     else:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(rec.pid, signal.SIGTERM)  # group: start_new_session made pid the leader
@@ -202,7 +237,8 @@ def _signal_kill(rec: RuntimeRecord) -> None:
 
 def _stop_record(name: str, state: State, rec: RuntimeRecord) -> OpResult:
     """Signal and reap one verified process. Caller holds the lock."""
-    if probe_process(rec.pid, rec.create_time) != Probe.RUNNING:
+    pid, create_time = probe_target(rec)
+    if probe_process(pid, create_time) != Probe.RUNNING:
         state.records.pop(name, None)
         with contextlib.suppress(RuntimeError):
             save_state(state)
@@ -213,12 +249,12 @@ def _stop_record(name: str, state: State, rec: RuntimeRecord) -> OpResult:
         if not _wait_until_stopped(rec, KILL_GRACE_SECONDS):
             return OpResult(
                 False,
-                f"{name}: process {rec.pid} did not exit after termination was escalated; "
+                f"{name}: process {pid} did not exit after termination was escalated; "
                 "leaving the state record in place — investigate manually",
             )
     state.records.pop(name, None)
     save_state(state)
-    return OpResult(True, f"{name}: stopped (was pid {rec.pid})")
+    return OpResult(True, f"{name}: stopped (was pid {pid})")
 
 
 def stop_service(name: str) -> OpResult:

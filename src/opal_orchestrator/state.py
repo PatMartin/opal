@@ -30,12 +30,19 @@ class RuntimeRecord:
     cwd: str | None
     started_at: str
     log_file: str
+    # The real serving process when it differs from the spawned launcher
+    # (Windows venv python.exe is a shim). Tracked via each service's own
+    # pidfile; probed for liveness and signaled on Windows stop.
+    server_pid: int | None = None
+    server_create_time: int | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RuntimeRecord:
         return cls(
             pid=int(data["pid"]),
             create_time=data.get("create_time"),
+            server_pid=data.get("server_pid"),
+            server_create_time=data.get("server_create_time"),
             host=str(data.get("host", "")),
             port=int(data.get("port", 0)),
             command=list(data.get("command", [])),
@@ -98,12 +105,23 @@ def save_state(state: State) -> None:
 
 
 def new_record(
-    *, pid: int, create_time: int | None, host: str, port: int, command: list[str], cwd: str | None, log_file: str
+    *,
+    pid: int,
+    create_time: int | None,
+    host: str,
+    port: int,
+    command: list[str],
+    cwd: str | None,
+    log_file: str,
+    server_pid: int | None = None,
+    server_create_time: int | None = None,
 ) -> RuntimeRecord:
     return RuntimeRecord(
         pid=pid,
         create_time=create_time,
         host=host,
+        server_pid=server_pid,
+        server_create_time=server_create_time,
         port=port,
         command=command,
         cwd=cwd,

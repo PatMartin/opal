@@ -16,7 +16,7 @@ from opal_orchestrator.logs import log_path_for, tail_lines
 from opal_orchestrator.paths import config_path, lock_path, logs_dir, state_dir
 from opal_orchestrator.process import Probe
 from opal_orchestrator.readiness import check_readiness
-from opal_orchestrator.runtime import refresh
+from opal_orchestrator.runtime import probe_target, refresh
 from opal_orchestrator.services import SERVICES
 from opal_orchestrator.state import RuntimeRecord, State, load_state
 
@@ -297,8 +297,9 @@ def status(
         else:
             typer.echo("saved: (not configured)")
         if rec and probe in (Probe.RUNNING, Probe.UNKNOWN):
+            shown_pid, _ = probe_target(rec)
             typer.echo(f"active: {rec.host}:{rec.port}")
-            typer.echo(f"pid: {rec.pid}")
+            typer.echo(f"pid: {shown_pid}")
             typer.echo(f"started: {rec.started_at}")
             typer.echo(f"command: {' '.join(rec.command)}")
             typer.echo(f"log: {rec.log_file}")

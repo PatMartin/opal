@@ -117,7 +117,15 @@ def spawn_detached(argv: list[str], *, env: dict[str, str], cwd: str | None, std
         "cwd": cwd,
     }
     if sys.platform == "win32":
-        kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        # DETACHED_PROCESS alone still inherits the launching terminal's job
+        # object — closing that terminal would kill the tree. BREAKAWAY
+        # escapes kill-on-close teardown; if the job forbids breakaway the
+        # spawn raises and we retry without it.
+        detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        try:
+            return subprocess.Popen(argv, creationflags=detached | 0x01000000, **kwargs)
+        except OSError:
+            kwargs["creationflags"] = detached
     else:
         kwargs["start_new_session"] = True
     return subprocess.Popen(argv, **kwargs)

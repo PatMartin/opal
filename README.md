@@ -242,8 +242,9 @@ services:
 
 ### Process model
 
-- Services are spawned detached (`start_new_session` on POSIX; `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows) and survive CLI exit. stdout/stderr append to `.opal/logs/<name>.log` — no pipes that could block.
+- Services are spawned detached (`start_new_session` on POSIX; `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` on Windows) and survive CLI exit. The Windows breakaway flag escapes job objects that would otherwise kill the service when the launching terminal closes; spawn falls back silently if the job forbids breakaway. stdout/stderr append to `.opal/logs/<name>.log` — no pipes that could block.
 - Ownership is verified by pid **plus** process creation time (`/proc` starttime / `GetProcessTimes`), never pid alone — OSes reuse pids. Records that fail verification are `unknown` and are never signaled; pid reuse is reported and the record is dropped.
+- On Windows a venv `python.exe` is a launcher *shim* that re-execs the real interpreter, so the spawned pid is not the serving pid. `listen`/`say`/`think` honor `OPAL_LISTENER_PID_FILE` / `OPAL_SAY_PID_FILE` / `OPAL_THINK_PID_FILE` (set to `.opal/pids/<name>.pid`); `look` always writes `logs/opal_look.pid` under its working directory. The orchestrator adopts the pidfile's real server pid — checked at start, and re-adopted lazily by `status`/`stop` since pidfiles appear only once the app is serving — so status and shutdown track the process actually bound to the port.
 - `status` distinguishes *running* from *ready*: `ready` means the configured HTTP `ready_path` returned 200, or — with no `ready_path` — that the port accepts TCP (labeled `tcp accept`, not application readiness). A live pid alone never counts as ready; unverifiable results report `unknown`.
 - Stop escalation: POSIX sends `SIGTERM` to the service's process group, waits up to 10s, then `SIGKILL`s. Windows has no graceful console-signal path for detached processes, so `taskkill /T /F` terminates the tree immediately. Both cover child processes. `restart` never starts a replacement after a failed stop.
 

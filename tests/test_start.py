@@ -140,6 +140,22 @@ def test_early_exit_reported_with_log(runner, tmp_path):
     assert _record("look") is None
 
 
+def test_server_pidfile_tracked_for_pid_env_services(runner, tmp_path):
+    """Services honoring *_PID_FILE get their real server pid recorded."""
+    port = _free_port()
+    write_config(tmp_path, services={"listen": {"command": toy_command(), "port": port}})
+    result = runner.invoke(app, ["service", "start", "listen"])
+    assert result.exit_code == 0, combined_output(result)
+    # status triggers lazy pidfile adoption if startup's 1s poll missed it
+    assert runner.invoke(app, ["service", "status", "listen"]).exit_code == 0
+    rec = _record("listen")
+    assert rec.server_pid is not None
+    assert rec.server_create_time is not None
+    from opal_orchestrator.process import Probe, probe_process
+
+    assert probe_process(rec.server_pid, rec.server_create_time) == Probe.RUNNING
+
+
 def test_service_survives_cli_exit(tmp_path):
     """Start via a real subprocess; the fixture must outlive the CLI."""
     port = _free_port()

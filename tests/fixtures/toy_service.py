@@ -31,6 +31,16 @@ def main() -> int:
 
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
         print(f"toy-service spawned child pid={child.pid}", flush=True)
+    for var in os.environ:
+        if var == "TOY_PID_FILE" or var.endswith("_PID_FILE"):
+            try:
+                from pathlib import Path
+
+                Path(os.environ[var]).parent.mkdir(parents=True, exist_ok=True)
+                Path(os.environ[var]).write_text(str(os.getpid()))
+            except OSError:
+                pass
+            break
     print(f"toy-service starting host={host} port={port} pid={os.getpid()}", flush=True)
     if port is None:
         while True:
