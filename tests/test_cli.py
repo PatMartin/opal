@@ -58,8 +58,6 @@ def test_each_command_help_works(argv):
         ["service", "stop", "look"],
         ["service", "stop", "--all"],
         ["service", "restart", "look"],
-        ["service", "status"],
-        ["service", "status", "look"],
         ["service", "logs", "look"],
         ["service", "logs", "look", "--follow"],
     ],

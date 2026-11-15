@@ -9,8 +9,11 @@ import typer
 
 from opal_orchestrator.config import Config, ConfigError, ServiceConfig, load_config, update_port
 from opal_orchestrator.locks import LockTimeout, file_lock
-from opal_orchestrator.paths import config_path, lock_path
+from opal_orchestrator.paths import config_path, lock_path, state_dir
+from opal_orchestrator.process import Probe
+from opal_orchestrator.runtime import refresh
 from opal_orchestrator.services import SERVICES
+from opal_orchestrator.state import RuntimeRecord, State, load_state
 
 
 class ServiceName(StrEnum):
@@ -161,12 +164,75 @@ def restart(service: ServiceName) -> None:
     _unimplemented("restart")
 
 
+def _status_label(probe: Probe | None) -> str:
+    return {
+        None: "stopped",
+        Probe.RUNNING: "running",
+        Probe.NOT_RUNNING: "stopped",
+        Probe.MISMATCH: "stopped (pid reused)",
+        Probe.UNKNOWN: "unknown",
+    }[probe]
+
+
+def _collect_status() -> tuple[State, dict[str, tuple[Probe, RuntimeRecord]]]:
+    """Load state under the lock, probe records, prune stale entries."""
+    try:
+        with file_lock(lock_path()):
+            state = load_state(state_dir())
+            probes = refresh(state)
+            return state, probes
+    except LockTimeout as exc:
+        _fail(str(exc))
+
+
 @service_app.command("status")
 def status(
     service: ServiceName | None = typer.Argument(None, help="Service to inspect; omit for all."),
 ) -> None:
     """Show runtime status for one service or all services."""
-    _unimplemented("status")
+    try:
+        config = load_config(config_path())
+    except ConfigError:
+        config = None  # status still works without saved configuration
+    state, probes = _collect_status()
+    if state.warning:
+        typer.echo(f"warning: {state.warning}", err=True)
+
+    if service:
+        probe, rec = probes.get(service.value, (None, None))
+        saved = config.services.get(service.value) if config else None
+        typer.echo(f"service: {service.value}")
+        typer.echo(f"state: {_status_label(probe)}")
+        if saved:
+            typer.echo(f"saved: {saved.host}:{saved.port}")
+        else:
+            typer.echo("saved: (not configured)")
+        if rec and probe in (Probe.RUNNING, Probe.UNKNOWN):
+            typer.echo(f"active: {rec.host}:{rec.port}")
+            typer.echo(f"pid: {rec.pid}")
+            typer.echo(f"started: {rec.started_at}")
+            typer.echo(f"command: {' '.join(rec.command)}")
+            typer.echo(f"log: {rec.log_file}")
+        else:
+            typer.echo("active: -")
+        typer.echo("ready: unknown")  # readiness checking lands with start
+        return
+
+    rows = []
+    for name in SERVICES:
+        probe, rec = probes.get(name, (None, None))
+        saved = config.services.get(name) if config else None
+        verified = probe in (Probe.RUNNING, Probe.UNKNOWN)
+        rows.append(
+            [
+                name,
+                _status_label(probe),
+                str(rec.pid) if rec and verified else "-",
+                f"{saved.host}:{saved.port}" if saved else "-",
+                f"{rec.host}:{rec.port}" if rec and verified else "-",
+            ]
+        )
+    typer.echo(_table(rows, ["SERVICE", "STATE", "PID", "SAVED", "ACTIVE"]))
 
 
 @service_app.command("logs")
