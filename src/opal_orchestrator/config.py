@@ -28,7 +28,7 @@ import yaml
 from opal_orchestrator.services import SERVICES
 
 DEFAULT_HOST = "127.0.0.1"
-_ALLOWED_SERVICE_KEYS = {"command", "cwd", "host", "port", "env"}
+_ALLOWED_SERVICE_KEYS = {"command", "cwd", "host", "port", "env", "ready_path"}
 
 
 class ConfigError(Exception):
@@ -43,6 +43,7 @@ class ServiceConfig:
     host: str = DEFAULT_HOST
     port: int = 0
     env: dict[str, str] = field(default_factory=dict)
+    ready_path: str | None = None  # optional HTTP path probed for readiness (expects 200)
 
     def launch_env(self, port: int | None = None) -> dict[str, str]:
         """Child-process environment: user env vars plus injected host/port."""
@@ -112,7 +113,13 @@ def _validate_service(path: Path, name: str, entry: Any) -> ServiceConfig:
             _fail(path, f"{ctx}.env['{key}'] must be a scalar value")
         env[key] = value if isinstance(value, str) else str(value)
 
-    return ServiceConfig(name=name, command=list(command), cwd=cwd, host=host.strip(), port=port, env=env)
+    ready_path = entry.get("ready_path")
+    if ready_path is not None and (not isinstance(ready_path, str) or not ready_path.startswith("/")):
+        _fail(path, f"{ctx}.ready_path must be a URL path starting with '/'")
+
+    return ServiceConfig(
+        name=name, command=list(command), cwd=cwd, host=host.strip(), port=port, env=env, ready_path=ready_path
+    )
 
 
 def parse_config(raw: Any, path: Path) -> dict[str, ServiceConfig]:

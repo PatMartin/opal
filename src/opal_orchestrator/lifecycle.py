@@ -15,6 +15,7 @@ from pathlib import Path
 from opal_orchestrator.config import ServiceConfig
 from opal_orchestrator.paths import logs_dir, state_dir
 from opal_orchestrator.process import Probe, probe_process, process_create_time, spawn_detached
+from opal_orchestrator.readiness import READINESS_TIMEOUT_SECONDS, check_readiness
 from opal_orchestrator.runtime import refresh
 from opal_orchestrator.state import RuntimeRecord, State, load_state, new_record, save_state
 
@@ -131,19 +132,44 @@ def start_service(name: str, svc: ServiceConfig, *, config_dir: Path, port_overr
         state.records.pop(name, None)
         return StartResult(False, f"{name}: {exc} — launched process was terminated to avoid an orphan")
 
+    def _died_during_startup() -> OpResult:
+        state.records.pop(name, None)
+        with contextlib.suppress(RuntimeError):
+            save_state(state)
+        tail = _tail(log_path)
+        detail = f" — last log lines:\n{tail}" if tail else f" — see {log_path}"
+        return OpResult(False, f"{name}: exited with code {proc.returncode} during startup{detail}")
+
     deadline = time.monotonic() + STARTUP_GRACE_SECONDS
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            state.records.pop(name, None)
-            with contextlib.suppress(RuntimeError):
-                save_state(state)
-            tail = _tail(log_path)
-            detail = f" — last log lines:\n{tail}" if tail else f" — see {log_path}"
-            return StartResult(False, f"{name}: exited with code {proc.returncode} during startup{detail}")
+            return _died_during_startup()
         time.sleep(0.1)
 
+    # Bounded readiness wait: keep probing until the service verifies or
+    # the timeout expires — we report exactly what was checked.
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return _died_during_startup()
+        ready, method = check_readiness(svc.host, port, svc.ready_path)
+        if ready:
+            override_note = (
+                " (saved port unchanged)" if port_override is not None and port_override != svc.port else ""
+            )
+            return OpResult(
+                True,
+                f"{name}: started pid {proc.pid} on {svc.host}:{port}{override_note}; "
+                f"ready ({method}); log: {log_path}",
+            )
+        time.sleep(0.2)
+
     override_note = " (saved port unchanged)" if port_override is not None and port_override != svc.port else ""
-    return StartResult(True, f"{name}: started pid {proc.pid} on {svc.host}:{port}{override_note}; log: {log_path}")
+    return OpResult(
+        True,
+        f"{name}: started pid {proc.pid} on {svc.host}:{port}{override_note}; "
+        f"readiness unknown (nothing verified within {READINESS_TIMEOUT_SECONDS:.0f}s); log: {log_path}",
+    )
 
 
 def _wait_until_stopped(rec: RuntimeRecord, timeout: float) -> bool:

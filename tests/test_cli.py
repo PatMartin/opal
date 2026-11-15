@@ -50,18 +50,6 @@ def test_each_command_help_works(argv):
     assert result.exit_code == 0
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["service", "start", "--all"],
-        ["service", "stop", "--all"],
-    ],
-)
-def test_unimplemented_commands_fail_explicitly(argv):
-    result = runner.invoke(app, argv)
-    assert result.exit_code != 0
-    assert "not implemented" in _output(result)
-
 
 @pytest.mark.parametrize("argv", [["service", "start"], ["service", "stop"]])
 def test_start_stop_require_service_or_all(argv):

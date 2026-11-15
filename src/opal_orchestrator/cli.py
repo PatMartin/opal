@@ -15,6 +15,7 @@ from opal_orchestrator.logs import follow as follow_log
 from opal_orchestrator.logs import log_path_for, tail_lines
 from opal_orchestrator.paths import config_path, lock_path, logs_dir, state_dir
 from opal_orchestrator.process import Probe
+from opal_orchestrator.readiness import check_readiness
 from opal_orchestrator.runtime import refresh
 from opal_orchestrator.services import SERVICES
 from opal_orchestrator.state import RuntimeRecord, State, load_state
@@ -46,10 +47,6 @@ def _fail(msg: str) -> None:
     typer.echo(f"error: {msg}", err=True)
     raise typer.Exit(code=1)
 
-
-def _unimplemented(command: str) -> None:
-    typer.echo(f"opal service {command}: not implemented yet", err=True)
-    raise typer.Exit(code=1)
 
 
 def _load_or_exit() -> Config:
@@ -84,19 +81,54 @@ def _table(rows: list[list[str]], headers: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _collect_status() -> tuple[State, dict[str, tuple[Probe, RuntimeRecord]]]:
+    """Load state under the lock, probe records, prune stale entries."""
+    try:
+        with file_lock(lock_path()):
+            state = load_state(state_dir())
+            probes = refresh(state)
+            return state, probes
+    except LockTimeout as exc:
+        _fail(str(exc))
+
+
+def _readiness(rec: RuntimeRecord, svc: ServiceConfig | None) -> tuple[str, str]:
+    """(label, method) for a verified-running service."""
+    ready, method = check_readiness(rec.host, rec.port, svc.ready_path if svc else None)
+    return ("yes" if ready else "no", method)
+
+
+def _ready_label(probe: Probe | None, rec: RuntimeRecord | None, svc: ServiceConfig | None) -> str:
+    if probe != Probe.RUNNING or rec is None:
+        return "-"
+    label, _ = _readiness(rec, svc)
+    return label
+
+
 @service_app.command("list")
 def list_cmd() -> None:
     """List managed services with saved and active settings."""
     config = _load_or_exit()
+    state, probes = _collect_status()
+    if state.warning:
+        typer.echo(f"warning: {state.warning}", err=True)
     rows = []
     for name in SERVICES:
         svc = config.services.get(name)
-        if svc is None:
-            rows.append([name, "-", "-", "-", "not configured"])
-        else:
-            command = " ".join(svc.command)
-            rows.append([name, svc.host, str(svc.port), svc.cwd or "-", command])
-    typer.echo(_table(rows, ["SERVICE", "HOST", "PORT", "CWD", "COMMAND"]))
+        probe, rec = probes.get(name, (None, None))
+        verified = probe in (Probe.RUNNING, Probe.UNKNOWN)
+        rows.append(
+            [
+                name,
+                _status_label(probe),
+                _ready_label(probe, rec, svc),
+                str(rec.pid) if rec and verified else "-",
+                f"{svc.host}:{svc.port}" if svc else "not configured",
+                f"{rec.host}:{rec.port}" if rec and verified else "-",
+                " ".join(svc.command) if svc else "-",
+            ]
+        )
+    typer.echo(_table(rows, ["SERVICE", "STATE", "READY", "PID", "SAVED", "ACTIVE", "COMMAND"]))
 
 
 @service_app.command("show")
@@ -104,17 +136,31 @@ def show(service: ServiceName) -> None:
     """Show saved configuration and runtime state for one service."""
     config = _load_or_exit()
     svc = _require_configured(config, service.value)
+    state, probes = _collect_status()
+    if state.warning:
+        typer.echo(f"warning: {state.warning}", err=True)
+    probe, rec = probes.get(service.value, (None, None))
     typer.echo(f"service: {svc.name}")
+    typer.echo(f"state: {_status_label(probe)}")
     typer.echo(f"host: {svc.host}")
     typer.echo(f"port: {svc.port} (saved)")
     typer.echo(f"cwd: {svc.cwd or Path.cwd()}")
     typer.echo(f"command: {' '.join(svc.command)}")
+    if svc.ready_path:
+        typer.echo(f"ready_path: {svc.ready_path}")
     if svc.env:
         typer.echo("env:")
         for key, value in sorted(svc.env.items()):
             typer.echo(f"  {key}={value}")
     spec = SERVICES[svc.name]
     typer.echo(f"injected at launch: {spec.env_prefix}HOST={svc.host} {spec.env_prefix}PORT={svc.port}")
+    if rec and probe in (Probe.RUNNING, Probe.UNKNOWN):
+        label, method = _readiness(rec, svc) if probe == Probe.RUNNING else ("unknown", "")
+        typer.echo(f"active: {rec.host}:{rec.port} (pid {rec.pid}, started {rec.started_at})")
+        typer.echo(f"ready: {label}" + (f" ({method})" if method else ""))
+        typer.echo(f"log: {rec.log_file}")
+    else:
+        typer.echo("active: -")
 
 
 @service_app.command("update")
@@ -149,13 +195,27 @@ def start(
 ) -> None:
     """Start one service in the background, or all services with --all."""
     _select_target(service, all_services)
-    if all_services:
-        _unimplemented("start --all")
+    if all_services and port is not None:
+        raise typer.BadParameter("--port cannot be used with --all")
     try:
         with file_lock(lock_path()):
             config = load_config(config_path())
+            config_dir = config.path.resolve().parent
+            if all_services:
+                failures = 0
+                for name in SERVICES:
+                    svc = config.services.get(name)
+                    if svc is None:
+                        typer.echo(f"{name}: not configured (skipped)")
+                        continue
+                    result = start_service(name, svc, config_dir=config_dir)
+                    typer.echo(result.message)
+                    failures += not result.ok
+                if failures:
+                    raise typer.Exit(1)
+                return
             svc = _require_configured(config, service.value)
-            result = start_service(service.value, svc, config_dir=config.path.resolve().parent, port_override=port)
+            result = start_service(service.value, svc, config_dir=config_dir, port_override=port)
     except (ConfigError, LockTimeout) as exc:
         _fail(str(exc))
     if not result.ok:
@@ -170,10 +230,17 @@ def stop(
 ) -> None:
     """Stop one running service, or all services with --all."""
     _select_target(service, all_services)
-    if all_services:
-        _unimplemented("stop --all")
     try:
         with file_lock(lock_path()):
+            if all_services:
+                failures = 0
+                for name in SERVICES:
+                    result = stop_service(name)
+                    typer.echo(result.message)
+                    failures += not result.ok
+                if failures:
+                    raise typer.Exit(1)
+                return
             result = stop_service(service.value)
     except LockTimeout as exc:
         _fail(str(exc))
@@ -207,17 +274,6 @@ def _status_label(probe: Probe | None) -> str:
     }[probe]
 
 
-def _collect_status() -> tuple[State, dict[str, tuple[Probe, RuntimeRecord]]]:
-    """Load state under the lock, probe records, prune stale entries."""
-    try:
-        with file_lock(lock_path()):
-            state = load_state(state_dir())
-            probes = refresh(state)
-            return state, probes
-    except LockTimeout as exc:
-        _fail(str(exc))
-
-
 @service_app.command("status")
 def status(
     service: ServiceName | None = typer.Argument(None, help="Service to inspect; omit for all."),
@@ -246,9 +302,14 @@ def status(
             typer.echo(f"started: {rec.started_at}")
             typer.echo(f"command: {' '.join(rec.command)}")
             typer.echo(f"log: {rec.log_file}")
+            if probe == Probe.RUNNING:
+                label, method = _readiness(rec, saved)
+                typer.echo(f"ready: {label} ({method})")
+            else:
+                typer.echo("ready: unknown")
         else:
             typer.echo("active: -")
-        typer.echo("ready: unknown")  # readiness checking lands with start
+            typer.echo("ready: -")
         return
 
     rows = []
@@ -260,12 +321,13 @@ def status(
             [
                 name,
                 _status_label(probe),
+                _ready_label(probe, rec, saved),
                 str(rec.pid) if rec and verified else "-",
                 f"{saved.host}:{saved.port}" if saved else "-",
                 f"{rec.host}:{rec.port}" if rec and verified else "-",
             ]
         )
-    typer.echo(_table(rows, ["SERVICE", "STATE", "PID", "SAVED", "ACTIVE"]))
+    typer.echo(_table(rows, ["SERVICE", "STATE", "READY", "PID", "SAVED", "ACTIVE"]))
 
 
 @service_app.command("logs")

@@ -41,8 +41,11 @@ def main() -> int:
             sock.bind((host, port))
             sock.listen()
             print(f"toy-service listening on {host}:{port}", flush=True)
+            http = bool(os.environ.get("TOY_HTTP"))
             while True:
                 conn, _ = sock.accept()
+                if http:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                 conn.close()
     except OSError as exc:
         print(f"toy-service bind failed: {exc}", flush=True)

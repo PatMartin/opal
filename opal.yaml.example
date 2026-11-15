@@ -12,6 +12,10 @@
 #   host    : bind host, default 127.0.0.1
 #   port    : saved port (defaults: look 8002, listen 8000, say 8001, think 8080)
 #   env     : optional extra environment variables for the service
+#   ready_path : optional HTTP path polled for readiness (expects 200).
+#             All four services implement the OPAL kernel route
+#             /api/v1/health/ready. Without it, readiness falls back to a
+#             TCP-accept probe (which only proves something is listening).
 #
 # Host/port injection mechanism (the only one): the orchestrator sets each
 # service's own env vars in the child process —
@@ -28,12 +32,14 @@ services:
     cwd: "C:/gh/opal/opal-look"
     host: "127.0.0.1"
     port: 8002
+    ready_path: "/api/v1/health/ready"
 
   listen:
     command: ["C:/gh/opal/opal-listen/.venv/Scripts/python.exe", "-m", "opal_listener"]
     cwd: "C:/gh/opal/opal-listen"
     host: "127.0.0.1"
     port: 8000
+    ready_path: "/api/v1/health/ready"
     # env:
     #   OPAL_LISTENER_VOSK_MODEL_PATH: "C:/models/vosk-model-small-en-us-0.15"
 
@@ -42,9 +48,11 @@ services:
     cwd: "C:/gh/opal/opal-say"
     host: "127.0.0.1"
     port: 8001
+    ready_path: "/api/v1/health/ready"
 
   think:
     command: ["C:/gh/opal/opal-think/.venv/Scripts/python.exe", "-m", "opal_think"]
     cwd: "C:/gh/opal/opal-think"
     host: "127.0.0.1"
     port: 8080
+    ready_path: "/api/v1/health/ready"
