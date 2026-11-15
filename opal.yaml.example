@@ -1,0 +1,50 @@
+# opal.yaml — opal orchestrator configuration
+#
+# Location: the orchestrator reads ./opal.yaml from the current directory,
+# or the file named by the OPAL_CONFIG environment variable. Runtime state
+# and logs go to ./.opal/ next to the config file (or OPAL_STATE_DIR).
+#
+# Each service below launches as its own background process:
+#
+#   command : argv array — the service virtualenv's Python plus -m <module>
+#             (or the *-svc console script). Never a shell string.
+#   cwd     : working directory for the service (must exist)
+#   host    : bind host, default 127.0.0.1
+#   port    : saved port (defaults: look 8002, listen 8000, say 8001, think 8080)
+#   env     : optional extra environment variables for the service
+#
+# Host/port injection mechanism (the only one): the orchestrator sets each
+# service's own env vars in the child process —
+#   look -> OPAL_LOOK_*, listen -> OPAL_LISTENER_*, say -> OPAL_SAY_*,
+#   think -> OPAL_THINK_* (HOST and PORT). Do not put --port flags in
+#   command; use "opal service update <name> --port <p>" or a one-shot
+#   "opal service start <name> --port <p>" override instead.
+
+services:
+  look:
+    # Linux:   command: ["/path/to/opal-look/.venv/bin/python", "-m", "opal_look"]
+    # Windows: command: ["C:/gh/opal/opal-look/.venv/Scripts/python.exe", "-m", "opal_look"]
+    command: ["C:/gh/opal/opal-look/.venv/Scripts/python.exe", "-m", "opal_look"]
+    cwd: "C:/gh/opal/opal-look"
+    host: "127.0.0.1"
+    port: 8002
+
+  listen:
+    command: ["C:/gh/opal/opal-listen/.venv/Scripts/python.exe", "-m", "opal_listener"]
+    cwd: "C:/gh/opal/opal-listen"
+    host: "127.0.0.1"
+    port: 8000
+    # env:
+    #   OPAL_LISTENER_VOSK_MODEL_PATH: "C:/models/vosk-model-small-en-us-0.15"
+
+  say:
+    command: ["C:/gh/opal/opal-say/.venv/Scripts/python.exe", "-m", "opal_say"]
+    cwd: "C:/gh/opal/opal-say"
+    host: "127.0.0.1"
+    port: 8001
+
+  think:
+    command: ["C:/gh/opal/opal-think/.venv/Scripts/python.exe", "-m", "opal_think"]
+    cwd: "C:/gh/opal/opal-think"
+    host: "127.0.0.1"
+    port: 8080

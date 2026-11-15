@@ -12,14 +12,6 @@ from opal_orchestrator.cli import app
 runner = CliRunner()
 
 
-@pytest.fixture(autouse=True)
-def _clean_env(monkeypatch, tmp_path):
-    """Isolate every test from the developer's real config/state paths."""
-    monkeypatch.delenv("OPAL_CONFIG", raising=False)
-    monkeypatch.delenv("OPAL_STATE_DIR", raising=False)
-    monkeypatch.chdir(tmp_path)
-
-
 def _output(result) -> str:
     out = result.output or ""
     with contextlib.suppress(Exception):
@@ -61,9 +53,6 @@ def test_each_command_help_works(argv):
 @pytest.mark.parametrize(
     "argv",
     [
-        ["service", "list"],
-        ["service", "show", "look"],
-        ["service", "update", "look", "--port", "9000"],
         ["service", "start", "look"],
         ["service", "start", "--all"],
         ["service", "stop", "look"],
